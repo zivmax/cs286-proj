@@ -1,6 +1,4 @@
-"""
-UNet model for Cryo-EM particle probability map regression.
-"""
+"""Vanilla U-Net baseline for Cryo-EM particle probability regression."""
 
 import torch
 import torch.nn as nn
@@ -25,9 +23,9 @@ class ConvBlock(nn.Module):
         return self.conv(x)
 
 
-class UNet(nn.Module):
+class VanillaUNet(nn.Module):
     def __init__(
-        self, in_channels=1, out_channels=1, features: list = [32, 64, 128, 256]
+        self, in_channels=1, out_channels=1, features: list = [40, 80, 160, 320]
     ):
         super().__init__()
         self.encoders = nn.ModuleList()
@@ -35,21 +33,18 @@ class UNet(nn.Module):
         self.decoders = nn.ModuleList()
         self.ups = nn.ModuleList()
 
-        # Encoder
         prev = in_channels
         for f in features:
             self.encoders.append(ConvBlock(prev, f))
             prev = f
 
-        # Bottleneck
         self.bottleneck = ConvBlock(prev, prev * 2)
 
-        # Decoder -> reverse order
         rev_features = list(reversed(features))
         dec_prev = prev * 2
         for f in rev_features:
             self.ups.append(nn.ConvTranspose2d(dec_prev, f, kernel_size=2, stride=2))
-            self.decoders.append(ConvBlock(dec_prev, f))
+            self.decoders.append(ConvBlock(f * 2, f))
             dec_prev = f
 
         self.final_conv = nn.Conv2d(dec_prev, out_channels, kernel_size=1)
@@ -64,7 +59,6 @@ class UNet(nn.Module):
         out = self.bottleneck(out)
         for up, dec, skip in zip(self.ups, self.decoders, reversed(skips)):
             out = up(out)
-            # pad if necessary
             if out.shape != skip.shape:
                 out = F.interpolate(out, size=skip.shape[2:], mode="nearest")
             out = torch.cat([skip, out], dim=1)
@@ -73,6 +67,10 @@ class UNet(nn.Module):
         return out
 
 
+# Backward compatibility for older checkpoints/code
+UNet = VanillaUNet
+
+
 if __name__ == "__main__":
-    model = UNet()
+    model = VanillaUNet()
     print(model)
