@@ -25,7 +25,6 @@ from .preprocess import preprocess_image_for_tile
 from .data_loader import TiledCryoDataset
 from .evaluate import extract_peaks
 from .models import get_model, available_models
-from .models.unet_enhanced import AttentionGate
 
 
 def _get_window(h: int, w: int, sigma: float = 0.5) -> np.ndarray:
@@ -81,180 +80,6 @@ def _canvas_shape(meta_list: List[dict]) -> tuple[int, int]:
         max_w = max(max_w, x0 + tw)
     return max_h, max_w
 
-
-def _flatten_for_pca(feature_map: torch.Tensor, max_points: int = 20000) -> np.ndarray:
-    """Return a (N, C) array sampled from a feature map for PCA."""
-
-    fm = feature_map.detach().cpu().float()
-    if fm.dim() != 3:
-        raise ValueError("Expected 3D tensor (C, H, W) for PCA flattening")
-
-    c, h, w = fm.shape
-    samples = fm.permute(1, 2, 0).reshape(-1, c)
-    total = samples.shape[0]
-    if total > max_points:
-        idx = np.random.choice(total, max_points, replace=False)
-        samples = samples[idx]
-    return samples.numpy()
-
-
-def _pca_2d(data: np.ndarray) -> np.ndarray:
-    """Compute first two principal components using SVD."""
-
-    data = data - data.mean(axis=0, keepdims=True)
-    _, _, vt = np.linalg.svd(data, full_matrices=False)
-    components = vt[:2].T
-    return data @ components
-
-
-def _plot_attention_pca(
-    flattened_pairs: List[Tuple[np.ndarray, np.ndarray]],
-    output_path: str,
-):
-    """Plot PCA overlays for each attention gate (before vs after)."""
-
-    if not flattened_pairs:
-        print("No attention gates found; skipping PCA plot.")
-        return
-
-    num_layers = len(flattened_pairs)
-    fig, axes = plt.subplots(1, num_layers, figsize=(5 * num_layers + 1, 5))
-    if num_layers == 1:
-        axes = [axes]
-
-    legend_shown = False
-
-    for idx, (before, after) in enumerate(flattened_pairs):
-        combo = np.concatenate([before, after], axis=0)
-        coords = _pca_2d(combo)
-        before_coords = coords[: before.shape[0]]
-        after_coords = coords[before.shape[0] :]
-
-        ax = axes[idx]
-        ax.scatter(
-            before_coords[:, 0],
-            before_coords[:, 1],
-            s=6,
-            alpha=0.35,
-            label="Before gate" if not legend_shown else None,
-            color="#1f77b4",
-        )
-        ax.scatter(
-            after_coords[:, 0],
-            after_coords[:, 1],
-            s=6,
-            alpha=0.35,
-            label="After gate" if not legend_shown else None,
-            color="#ff7f0e",
-        )
-        legend_shown = True
-        ax.set_title(f"Attention Gate {idx + 1}")
-        ax.set_xlabel("PC1")
-        ax.set_ylabel("PC2")
-        ax.grid(True, alpha=0.2)
-
-    axes[0].legend(loc="upper right")
-    fig.tight_layout()
-    plt.savefig(output_path, dpi=220)
-    plt.close(fig)
-    print(f"Saved attention PCA plot to {output_path}")
-
-
-def attention_pca(
-    checkpoint: str,
-    tile_manifest: str,
-    device: str = "cpu",
-    sample_idx: int = 0,
-    use_bf16: bool = False,
-    model_name: str | None = None,
-    max_points: int = 20000,
-    output_path: str = "attention_pca.png",
-):
-    """Run a forward pass, capture attention gate features, and plot PCA overlays."""
-
-    device = torch.device(device)
-
-    ds = TiledCryoDataset(tile_manifest)
-    if sample_idx >= len(ds):
-        raise IndexError(
-            f"sample_idx={sample_idx} out of range for dataset size {len(ds)}"
-        )
-
-    mg_map = _group_indices_by_micrograph(ds)
-    target_row = ds.df.iloc[sample_idx]
-    target_name = str(target_row["micrograph_name"])
-    tile_indices = mg_map[target_name]
-
-    ckpt = torch.load(checkpoint, map_location=device)
-    resolved_model = model_name or ckpt.get("model_name", "enhanced-unet")
-    model = get_model(resolved_model, in_channels=1, out_channels=1)
-    model.load_state_dict(ckpt["model_state"])
-    model.to(device).eval()
-
-    gates = [m for m in model.modules() if isinstance(m, AttentionGate)]
-    attn_store: List[List[Tuple[torch.Tensor, torch.Tensor]]] = [list() for _ in gates]
-    handles = []
-
-    def _make_hook(g_idx: int):
-        def _attn_hook(module: AttentionGate, inputs, output):
-            skip = inputs[0]
-            attn_store[g_idx].append((skip.detach().cpu(), output.detach().cpu()))
-
-        return _attn_hook
-
-    for i, mod in enumerate(gates):
-        handles.append(mod.register_forward_hook(_make_hook(i)))
-
-    if use_bf16:
-        try:
-            from .utils import get_autocast_device_type
-
-            dev_type = get_autocast_device_type(device)
-            if dev_type is None:
-                raise RuntimeError("Unsupported device for BF16 autocast")
-            autocast_ctx = torch.amp.autocast(
-                device_type=dev_type, dtype=torch.bfloat16
-            )
-        except Exception:
-            print(
-                f"Warning: BF16 autocast requested but not supported on device {device}; disabling autocast."
-            )
-            autocast_ctx = nullcontext()
-    else:
-        autocast_ctx = nullcontext()
-
-    with torch.no_grad(), autocast_ctx:
-        for idx in tile_indices:
-            x_tile, _, _ = ds[idx]
-            x_in = x_tile.unsqueeze(0).to(device=device, dtype=torch.float32)
-            _ = model(x_in)
-
-    for h in handles:
-        h.remove()
-
-    flattened_pairs: List[Tuple[np.ndarray, np.ndarray]] = []
-    for pair_list in attn_store:
-        before_list: List[np.ndarray] = []
-        after_list: List[np.ndarray] = []
-        for skip, out in pair_list:
-            before_list.append(_flatten_for_pca(skip, max_points=max_points))
-            after_list.append(_flatten_for_pca(out, max_points=max_points))
-
-        if not before_list:
-            continue
-
-        before_cat = np.concatenate(before_list, axis=0)
-        after_cat = np.concatenate(after_list, axis=0)
-
-        total = before_cat.shape[0]
-        if total > max_points:
-            idxs = np.random.choice(total, max_points, replace=False)
-            before_cat = before_cat[idxs]
-            after_cat = after_cat[idxs]
-
-        flattened_pairs.append((before_cat, after_cat))
-
-    _plot_attention_pca(flattened_pairs, output_path=output_path)
 
 
 def visualize_sample_prediction(
@@ -463,23 +288,7 @@ if __name__ == "__main__":
         default="prediction_visualization.png",
         help="Output path for prediction visualization image.",
     )
-    parser.add_argument(
-        "--pca-attn",
-        action="store_true",
-        help="Run attention gate PCA scatter (before vs after).",
-    )
-    parser.add_argument(
-        "--pca-output",
-        type=str,
-        default="attention_pca.png",
-        help="Output path for attention PCA plot.",
-    )
-    parser.add_argument(
-        "--pca-max-points",
-        type=int,
-        default=20000,
-        help="Max spatial samples per gate for PCA.",
-    )
+
     args = parser.parse_args()
 
     if args.model and args.model not in available_models():
@@ -524,9 +333,9 @@ if __name__ == "__main__":
         autocast_ctx = nullcontext()
 
     run_inference = args.input_dir is not None
-    if not run_inference and not (args.viz_sample or args.pca_attn):
+    if not run_inference and not args.viz_sample:
         raise ValueError(
-            "--input-dir is required unless running only --viz-sample or --pca-attn"
+            "--input-dir is required unless running only --viz-sample"
         )
 
     if run_inference:
@@ -633,16 +442,4 @@ if __name__ == "__main__":
             output_path=args.viz_output,
         )
 
-    if args.pca_attn:
-        if not args.tile_manifest:
-            raise ValueError("--tile-manifest is required for attention PCA")
-        attention_pca(
-            checkpoint=args.checkpoint,
-            tile_manifest=args.tile_manifest,
-            device=args.device,
-            sample_idx=args.viz_sample_idx,
-            use_bf16=args.bf16,
-            model_name=args.model,
-            max_points=args.pca_max_points,
-            output_path=args.pca_output,
-        )
+

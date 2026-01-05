@@ -6,6 +6,7 @@ import numpy as np
 
 from .data_loader import CryoCRABDataset, TiledCryoDataset
 from .evaluate import extract_peaks
+from .utils import find_mrc_mapping, load_mrc
 
 
 def visualize(
@@ -107,6 +108,81 @@ def visualize_tile_sample(
     print(f"Saved tile visualization to {output_path}")
 
 
+def visualize_raw_and_tiles(
+    micrograph_name: str,
+    raw_root: str,
+    data_root: str,
+    output_path: str = "raw_tiles.png",
+    grid_size: int = 4,
+):
+    """
+    Visualize raw micrograph on the left and its tiles on the right.
+    """
+    # 1. Load Raw Micrograph
+    print(f"Searching for {micrograph_name} in {raw_root}...")
+    raw_map = find_mrc_mapping(raw_root)
+    if micrograph_name not in raw_map:
+        raise FileNotFoundError(f"Micrograph {micrograph_name} not found in {raw_root}")
+
+    raw_path = raw_map[micrograph_name]
+    print(f"Loading raw micrograph from {raw_path}")
+    raw_img = load_mrc(raw_path)
+
+    # 2. Load Tiles
+    manifests = _discover_manifests(data_root)
+    print(f"Loading manifests from {data_root}...")
+    ds = TiledCryoDataset(manifests)
+
+    # Filter for this micrograph
+    df = ds.df
+    if "micrograph_name" not in df.columns:
+        raise ValueError("Manifests do not contain 'micrograph_name' column")
+
+    tile_rows = df[df["micrograph_name"] == micrograph_name]
+
+    if len(tile_rows) == 0:
+        raise ValueError(f"No tiles found for {micrograph_name}")
+
+    print(f"Found {len(tile_rows)} tiles for {micrograph_name}")
+
+    # Sort tiles by y0, x0
+    tile_rows = tile_rows.sort_values(by=["y0", "x0"])
+    indices = tile_rows.index.tolist()
+
+    # 3. Plot
+    fig = plt.figure(figsize=(20, 10))
+    gs = fig.add_gridspec(1, 2, width_ratios=[1, 1])
+
+    # Left: Raw
+    ax_raw = fig.add_subplot(gs[0])
+    ax_raw.imshow(raw_img, cmap="gray", origin="lower", interpolation="nearest")
+    ax_raw.axis("off")
+
+    # Right: Grid of tiles
+    n_tiles = len(indices)
+    cols = grid_size
+    rows = (n_tiles + cols - 1) // cols
+
+    gs_right = gs[1].subgridspec(rows, cols, wspace=0.05, hspace=0.05)
+
+    for i, idx in enumerate(indices):
+        r = i // cols
+        c = i % cols
+
+        ax_tile = fig.add_subplot(gs_right[r, c])
+
+        # Load tile using dataset
+        tile_x, tile_y, meta = ds[idx]
+        tile_np = tile_x.float().squeeze().numpy()
+
+        ax_tile.imshow(tile_np, cmap="gray", origin="lower", interpolation="nearest")
+        ax_tile.axis("off")
+
+    plt.tight_layout()
+    plt.savefig(output_path, dpi=150)
+    print(f"Saved visualization to {output_path}")
+
+
 def _discover_manifests(data_root: str | Path) -> list[str]:
     """Find manifest CSVs under data_root, preferring eval/val splits."""
 
@@ -150,15 +226,42 @@ if __name__ == "__main__":
         default=0,
         help="Dataset index to visualize/analyze",
     )
+    parser.add_argument(
+        "--micrograph-name",
+        type=str,
+        default=None,
+        help="Name of the raw micrograph to visualize (enables raw+tiles mode)",
+    )
+    parser.add_argument(
+        "--raw-root",
+        type=str,
+        default="data/raw",
+        help="Root directory containing raw micrographs",
+    )
+    parser.add_argument(
+        "--grid-size",
+        type=int,
+        default=5,
+        help="Number of columns for the tile grid",
+    )
     args = parser.parse_args()
 
-    manifests = _discover_manifests(args.data_root)
-    print(f"Using {len(manifests)} manifest(s) under {args.data_root}")
-    for m in manifests:
-        print(f"- {m}")
+    if args.micrograph_name:
+        visualize_raw_and_tiles(
+            micrograph_name=args.micrograph_name,
+            raw_root=args.raw_root,
+            data_root=args.data_root,
+            output_path=args.output,
+            grid_size=args.grid_size,
+        )
+    else:
+        manifests = _discover_manifests(args.data_root)
+        print(f"Using {len(manifests)} manifest(s) under {args.data_root}")
+        for m in manifests:
+            print(f"- {m}")
 
-    visualize_tile_sample(
-        tile_manifest=manifests,
-        sample_idx=args.sample_idx,
-        output_path=args.output,
-    )
+        visualize_tile_sample(
+            tile_manifest=manifests,
+            sample_idx=args.sample_idx,
+            output_path=args.output,
+        )

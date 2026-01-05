@@ -242,8 +242,8 @@ def preprocess_image_for_tile(
     full-image path.
     """
 
-    sigma_base = 2
-    cutoff_base = 0.01
+    sigma_base = 1.5
+    cutoff_base = 0.015
 
     sigma = sigma_base
     cutoff = cutoff_base
