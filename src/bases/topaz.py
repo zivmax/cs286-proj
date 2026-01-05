@@ -51,11 +51,15 @@ class TopazNet(nn.Module):
         self,
         in_channels: int = 1,
         out_channels: int = 1,
-        base_channels: int = 32,
+        base_channels: int = 384,
         num_blocks: int = 6,
         dropout: float = 0.05,
+        width_mult: float = 1.0,
     ):
         super().__init__()
+        if width_mult <= 0:
+            raise ValueError("width_mult must be positive")
+        base_channels = max(4, int(round(base_channels * width_mult)))
         self.stem = nn.Sequential(
             nn.Conv2d(in_channels, base_channels, kernel_size=5, padding=2, bias=False),
             nn.BatchNorm2d(base_channels),

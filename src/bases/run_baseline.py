@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import argparse
 import os
+import glob
 from typing import Optional
 
 import torch
@@ -15,7 +16,7 @@ from torch.utils.data import DataLoader
 
 from ..data_loader import TiledCryoDataset
 from ..train import cryo_collate_fn, train_one_epoch, validate
-from ..evaluate import evaluate_one
+from ..evaluate import evaluate_manifest, evaluate_manifests
 from ..models import get_model, available_models
 
 
@@ -35,9 +36,102 @@ def _maybe_load_pretrained(model: torch.nn.Module, path: Optional[str]) -> None:
     print(f"Loaded pretrained weights from {path}")
 
 
+def _write_model_summary(model: torch.nn.Module, ds: TiledCryoDataset, save_dir: str):
+    """Emit a torchinfo summary to torchinfo.txt if torchinfo is installed."""
+
+    try:
+        from torchinfo import summary as torchinfo_summary
+    except Exception:
+        print("torchinfo not installed; skipping torchinfo summary")
+        return
+
+    h = w = 128
+    try:
+        if hasattr(ds, "df") and len(ds.df) > 0:
+            first = ds.df.iloc[0]
+            h = int(first.get("height", h))
+            w = int(first.get("width", w))
+        elif len(ds) > 0:
+            x0, _, _ = ds[0]
+            h, w = int(x0.shape[-2]), int(x0.shape[-1])
+    except Exception:
+        pass
+
+    try:
+        device = next(model.parameters()).device
+    except Exception:
+        device = torch.device("cpu")
+
+    try:
+        summary_str = str(
+            torchinfo_summary(
+                model,
+                input_size=(1, 1, h, w),
+                device=device,
+                col_names=(
+                    "input_size",
+                    "output_size",
+                    "num_params",
+                    "mult_adds",
+                ),
+                verbose=0,
+            )
+        )
+        out_path = os.path.join(save_dir, "torchinfo.txt")
+        with open(out_path, "w") as f:
+            f.write(summary_str)
+        print(f"Saved torchinfo summary → {out_path}")
+    except Exception as e:
+        print(f"Warning: failed to write torchinfo summary: {e}")
+
+
+def _resolve_manifest_inputs(arg: str, pattern: str, split_label: str) -> list[str]:
+    """
+    Accept CSV paths, directories, or comma-separated values and return a list of CSVs.
+
+    - File path → added directly
+    - Directory → glob recursively for the given pattern (e.g., manifest_train.csv)
+    - Comma-separated list → mix of files and directories
+    """
+
+    if not arg:
+        raise ValueError(f"--{split_label}-manifest is required")
+
+    parts = [p.strip() for p in arg.split(",") if p.strip()]
+    resolved: list[str] = []
+
+    for p in parts:
+        if os.path.isdir(p):
+            matches = sorted(
+                glob.glob(os.path.join(p, "**", pattern), recursive=True)
+            )
+            if not matches:
+                raise RuntimeError(f"No {pattern} found under directory: {p}")
+            resolved.extend(matches)
+        elif os.path.isfile(p):
+            resolved.append(p)
+        else:
+            raise FileNotFoundError(f"Manifest path not found: {p}")
+
+    if not resolved:
+        raise RuntimeError(f"No manifests resolved for --{split_label}-manifest")
+
+    print(
+        f"Resolved {len(resolved)} {split_label} manifest(s) using pattern '{pattern}'"
+    )
+    return resolved
+
+
 def run_training(args) -> str:
-    train_ds = TiledCryoDataset(args.train_manifest)
-    val_ds = TiledCryoDataset(args.val_manifest)
+    train_manifests = _resolve_manifest_inputs(
+        args.train_manifest, pattern=args.train_pattern, split_label="train"
+    )
+    val_manifests = _resolve_manifest_inputs(
+        args.val_manifest, pattern=args.val_pattern, split_label="val"
+    )
+
+    train_ds = TiledCryoDataset(train_manifests, cache_ratio=args.cache_ratio)
+    val_ds = TiledCryoDataset(val_manifests, cache_ratio=args.cache_ratio)
 
     train_loader = DataLoader(
         train_ds,
@@ -71,10 +165,52 @@ def run_training(args) -> str:
             )
     else:
         print("BF16 autocast disabled for training/validation")
-    model = get_model(args.model, in_channels=1, out_channels=1).to(device)
-    _maybe_load_pretrained(model, args.pretrained_weights)
+    os.makedirs(args.save_dir, exist_ok=True)
 
-    criterion = torch.nn.BCEWithLogitsLoss()
+    model_kwargs = dict(in_channels=1, out_channels=1)
+    width_mult = float(args.model_width_mult)
+    if width_mult <= 0:
+        raise ValueError("--model-width-mult must be positive")
+
+    if args.model in ("enhanced-unet", "enhanced", "unet-enhanced"):
+        base_features = (64, 64, 128, 256, 384)
+        features = tuple(max(8, int(round(f * width_mult))) for f in base_features)
+        bottleneck = max(32, int(round(768 * width_mult)))
+        model_kwargs["features"] = features
+        model_kwargs["bottleneck_channels"] = bottleneck
+    elif args.model in ("vanilla-unet", "vanilla", "unet-vanilla"):
+        base_features = [64, 128, 256, 384]
+        features = [max(8, int(round(f * width_mult))) for f in base_features]
+        model_kwargs["features"] = features
+    elif args.model in ("topaz", "cryo-topaz"):
+        model_kwargs.update(
+            base_channels=args.topaz_base_channels,
+            num_blocks=args.topaz_num_blocks,
+            dropout=args.topaz_dropout,
+            width_mult=width_mult,
+        )
+    elif args.model in ("cryolo", "cryo-yolo"):
+        model_kwargs.update(
+            base_channels=args.cryolo_base_channels,
+            width_mult=width_mult,
+        )
+
+    model = get_model(args.model, **model_kwargs).to(device)
+    _maybe_load_pretrained(model, args.pretrained_weights)
+    _write_model_summary(model, train_ds, args.save_dir)
+    try:
+        total_params = sum(p.numel() for p in model.parameters())
+        print(f"Model params: {total_params/1e6:.2f}M")
+    except Exception:
+        pass
+
+    if args.pos_weight != 1.0:
+        print(f"Using BCEWithLogitsLoss with pos_weight={args.pos_weight}")
+        pos_weight_tensor = torch.tensor([args.pos_weight], device=device)
+        criterion = torch.nn.BCEWithLogitsLoss(pos_weight=pos_weight_tensor)
+    else:
+        criterion = torch.nn.BCEWithLogitsLoss()
+
     optimizer = torch.optim.Adam(model.parameters(), lr=args.lr, weight_decay=1e-5)
 
     scaler = None
@@ -95,8 +231,8 @@ def run_training(args) -> str:
             )
 
     best_val = float("inf")
-    os.makedirs(args.save_dir, exist_ok=True)
     best_ckpt = os.path.join(args.save_dir, "best.pt")
+    last_ckpt = os.path.join(args.save_dir, "last.pt")
 
     for epoch in range(1, args.epochs + 1):
         train_loss = train_one_epoch(
@@ -108,14 +244,14 @@ def run_training(args) -> str:
             use_bf16=args.bf16,
             scaler=scaler,
         )
-        val_loss = validate(
+        val_loss, val_f1 = validate(
             model,
             val_loader,
             criterion,
             device,
             use_bf16=args.bf16,
         )
-        print(f"Epoch {epoch} :: train={train_loss:.4f} val={val_loss:.4f}")
+        print(f"Epoch {epoch} :: train={train_loss:.4f} val={val_loss:.4f} val_f1={val_f1:.4f}")
         if val_loss < best_val:
             best_val = val_loss
             torch.save(
@@ -124,32 +260,66 @@ def run_training(args) -> str:
                     "model_state": model.state_dict(),
                     "model_name": args.model,
                     "best_val": best_val,
+                    "val_f1": val_f1,
                 },
                 best_ckpt,
             )
             print(f"Saved new best checkpoint → {best_ckpt}")
+        torch.save(
+            {
+                "epoch": epoch,
+                "model_state": model.state_dict(),
+                "model_name": args.model,
+                "val_loss": val_loss,
+                "val_f1": val_f1,
+                "best_val": best_val,
+            },
+            last_ckpt,
+        )
+        print(f"Saved last checkpoint → {last_ckpt}")
     return best_ckpt
 
 
 def run_eval(args, checkpoint_path: str):
-    if not args.eval_star or not args.eval_src:
-        print("Eval skipped (provide --eval-star and --eval-src to enable)")
-        return None
+    if args.eval_manifest:
+        p, r, f1, auprc = evaluate_manifest(
+            checkpoint=checkpoint_path,
+            manifest_csv=args.eval_manifest,
+            out_dir=args.eval_out,
+            device=args.device,
+            threshold=args.threshold,
+            min_distance=args.min_distance,
+            max_samples=args.max_samples,
+            bf16=args.bf16,
+            model_name=args.model,
+        )
+        print(
+            f"Eval (single manifest) → Precision={p:.4f} Recall={r:.4f} F1={f1:.4f} AUPRC={auprc:.4f}"
+        )
+        return p, r, f1, auprc
 
-    p, r, f1, auprc = evaluate_one(
-        checkpoint=checkpoint_path,
-        val_star=args.eval_star,
-        src_dir=args.eval_src,
-        out_dir=args.eval_out,
-        device=args.device,
-        threshold=args.threshold,
-        min_distance=args.min_distance,
-        max_samples=args.max_samples,
-        bf16=args.bf16,
-        model_name=args.model,
-    )
-    print(f"Eval → Precision={p:.4f} Recall={r:.4f} F1={f1:.4f} AUPRC={auprc:.4f}")
-    return p, r, f1, auprc
+    if args.eval_root:
+        results, summary = evaluate_manifests(
+            checkpoint=checkpoint_path,
+            data_root=args.eval_root,
+            out_dir=args.eval_out,
+            device=args.device,
+            threshold=args.threshold,
+            min_distance=args.min_distance,
+            max_samples=args.max_samples,
+            bf16=args.bf16,
+            model_name=args.model,
+            manifest_pattern=args.manifest_pattern,
+        )
+        print(
+            "Eval (root) → "
+            f"Precision={summary['precision']:.4f} Recall={summary['recall']:.4f} "
+            f"F1={summary['f1']:.4f} AUPRC={summary['auprc']:.4f}"
+        )
+        return results, summary
+
+    print("Eval skipped (provide --eval-manifest or --eval-root to enable)")
+    return None
 
 
 if __name__ == "__main__":
@@ -158,20 +328,50 @@ if __name__ == "__main__":
         "--model", type=str, default="topaz", choices=list(available_models())
     )
     parser.add_argument(
+        "--model-width-mult",
+        type=float,
+        default=1.0,
+        help="Scale factor to widen model channels (mirrors train.py)",
+    )
+    parser.add_argument(
         "--train-manifest",
         type=str,
         required=False,
-        help="CSV manifest for training tiles",
+        help="CSV path, directory, or comma-separated list for training manifests (will glob recursively using --train-pattern)",
     )
     parser.add_argument(
         "--val-manifest",
         type=str,
         required=False,
-        help="CSV manifest for validation tiles",
+        help="CSV path, directory, or comma-separated list for validation manifests (will glob recursively using --val-pattern)",
     )
-    parser.add_argument("--eval-star", type=str, help="STAR file for evaluation")
     parser.add_argument(
-        "--eval-src", type=str, help="Dataset root containing micrograph folder"
+        "--train-pattern",
+        type=str,
+        default="manifest_train.csv",
+        help="Filename to match inside directories passed to --train-manifest",
+    )
+    parser.add_argument(
+        "--val-pattern",
+        type=str,
+        default="manifest_eval.csv",
+        help="Filename to match inside directories passed to --val-manifest",
+    )
+    parser.add_argument(
+        "--eval-manifest",
+        type=str,
+        help="Path to a tiled manifest (manifest_eval.csv) for evaluation",
+    )
+    parser.add_argument(
+        "--eval-root",
+        type=str,
+        help="Root directory containing manifest_eval.csv files (will recurse)",
+    )
+    parser.add_argument(
+        "--manifest-pattern",
+        type=str,
+        default="manifest_eval.csv",
+        help="Filename pattern to match when using --eval-root",
     )
     parser.add_argument(
         "--eval-out",
@@ -182,9 +382,15 @@ if __name__ == "__main__":
     parser.add_argument("--threshold", type=float, default=0.1)
     parser.add_argument("--min-distance", type=int, default=None)
     parser.add_argument("--max-samples", type=int, default=None)
-    parser.add_argument("--epochs", type=int, default=25)
+    parser.add_argument("--epochs", type=int, default=100)
     parser.add_argument("--batch-size", type=int, default=4)
     parser.add_argument("--lr", type=float, default=1e-4)
+    parser.add_argument(
+        "--pos-weight",
+        type=float,
+        default=1.0,
+        help="Positive weight multiplier for BCEWithLogitsLoss (default: 1.0)",
+    )
     parser.add_argument(
         "--device", type=str, default="cuda" if torch.cuda.is_available() else "cpu"
     )
@@ -203,6 +409,36 @@ if __name__ == "__main__":
     )
     parser.add_argument("--grad-scaling", action="store_true")
     parser.add_argument("--num-workers", type=int, default=0)
+    parser.add_argument(
+        "--cache-ratio",
+        type=float,
+        default=0.0,
+        help="Fraction of the dataset to cache in RAM (0-1)",
+    )
+    parser.add_argument(
+        "--topaz-base-channels",
+        type=int,
+        default=384,
+        help="Base channel width for TopazNet before width scaling",
+    )
+    parser.add_argument(
+        "--topaz-num-blocks",
+        type=int,
+        default=6,
+        help="Number of dilated residual blocks in TopazNet",
+    )
+    parser.add_argument(
+        "--topaz-dropout",
+        type=float,
+        default=0.05,
+        help="Dropout rate inside TopazNet blocks",
+    )
+    parser.add_argument(
+        "--cryolo-base-channels",
+        type=int,
+        default=112,
+        help="Base channel width for CryoloNet before width scaling",
+    )
     parser.add_argument("--save-dir", type=str, default="checkpoints/baselines")
     parser.add_argument(
         "--pretrained-weights",

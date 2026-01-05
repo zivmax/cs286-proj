@@ -1,4 +1,4 @@
-"""Baseline model registry (Topaz, crYOLO, CryoTransformer).
+"""Baseline model registry (Topaz, crYOLO).
 
 These models are intentionally lightweight approximations of the original
 architectures so they can be fine-tuned on CryoCRAB within this codebase
@@ -11,7 +11,6 @@ from typing import Callable, Dict, Iterable
 
 from .topaz import TopazNet
 from .cryolo import CryoloNet
-from .cryotransformer import CryoTransformer
 
 BaselineFactory = Callable[..., object]
 
@@ -20,13 +19,11 @@ BASELINE_REGISTRY: Dict[str, BaselineFactory] = {
     "cryo-topaz": TopazNet,
     "cryolo": CryoloNet,
     "cryo-yolo": CryoloNet,
-    "cryotransformer": CryoTransformer,
-    "cryo-transformer": CryoTransformer,
 }
 
 
 def available_baselines() -> Iterable[str]:
-    return sorted({"topaz", "cryolo", "cryotransformer"})
+    return sorted({"topaz", "cryolo"})
 
 
 def get_baseline_model(name: str, **kwargs):
@@ -43,6 +40,5 @@ __all__ = [
     "available_baselines",
     "TopazNet",
     "CryoloNet",
-    "CryoTransformer",
     "BASELINE_REGISTRY",
 ]

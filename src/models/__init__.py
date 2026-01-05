@@ -6,7 +6,7 @@ from typing import Callable, Dict, Iterable
 
 from .unet_enhanced import EnhancedUNet
 from .unet_vanilla import VanillaUNet
-from ..bases import TopazNet, CryoloNet, CryoTransformer
+from ..bases import TopazNet, CryoloNet
 
 ModelFn = Callable[..., object]
 
@@ -22,8 +22,6 @@ MODEL_REGISTRY: Dict[str, ModelFn] = {
     "cryo-topaz": TopazNet,
     "cryolo": CryoloNet,
     "cryo-yolo": CryoloNet,
-    "cryotransformer": CryoTransformer,
-    "cryo-transformer": CryoTransformer,
 }
 
 
@@ -35,7 +33,6 @@ def available_models() -> Iterable[str]:
             "vanilla-unet",
             "topaz",
             "cryolo",
-            "cryotransformer",
         }
     )
 
@@ -58,5 +55,4 @@ __all__ = [
     "VanillaUNet",
     "TopazNet",
     "CryoloNet",
-    "CryoTransformer",
 ]

@@ -64,6 +64,9 @@ def train_one_epoch(
     for x, y, _ in tqdm(loader, desc="Train", leave=False, dynamic_ncols=True):
         x = x.to(device)
         y = y.to(device)
+        if not use_bf16:
+            x = x.float()
+            y = y.float()
         with autocast_ctx:
             out = model(x)
             loss = criterion(out, y)
@@ -119,6 +122,9 @@ def validate(
         for x, y, metas in tqdm(loader, desc="Val", leave=False, dynamic_ncols=True):
             x = x.to(device)
             y = y.to(device)
+            if not use_bf16:
+                x = x.float()
+                y = y.float()
             with autocast_ctx:
                 out = model(x)
                 loss = criterion(out, y)

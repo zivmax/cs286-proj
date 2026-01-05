@@ -68,9 +68,13 @@ class CryoloNet(nn.Module):
         self,
         in_channels: int = 1,
         out_channels: int = 1,
-        base_channels: int = 32,
+        base_channels: int = 112,
+        width_mult: float = 1.0,
     ):
         super().__init__()
+        if width_mult <= 0:
+            raise ValueError("width_mult must be positive")
+        base_channels = max(4, int(round(base_channels * width_mult)))
 
         # Backbone (stride 8 overall)
         self.stem = ConvBNAct(in_channels, base_channels, k=3, s=1)
