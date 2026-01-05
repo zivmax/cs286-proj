@@ -27,7 +27,7 @@ This template exports the `iclr` function with the following named arguments.
     ...,
     (
       names: ([Coauthor1], [Coauthor2]),
-      affilation: [Affiliation],
+      affiliation: [Affiliation],
       address: [Address],
       email: "correspondent@example.org",
     ),

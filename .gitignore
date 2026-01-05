@@ -15,3 +15,5 @@ outputs/
 archive/
 docs/
 output/
+
+*.pdf

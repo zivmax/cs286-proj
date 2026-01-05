@@ -10,7 +10,7 @@
  *
  * Args:
  *   title: Paper title.
- *   authors: Tuple of author objects and affilation dictionary.
+ *   authors: Tuple of author objects and affiliation dictionary.
  *   keywords: Publication keywords (used in PDF metadata).
  *   date: Creation date (used in PDF metadata).
  *   abstract: Paper abstract.
