@@ -1,0 +1,37 @@
+[project]
+name = "cs286-proj"
+version = "0.1.0"
+description = "Add your description here"
+readme = "README.md"
+requires-python = ">=3.14"
+dependencies = [
+    "matplotlib>=3.10.7",
+    "mrcfile>=1.5.4",
+    "numpy>=2.3.5",
+    "pandas>=2.3.3",
+    "scikit-image>=0.25.2",
+    "scipy>=1.16.3",
+    "starfile>=0.5.13",
+    "torchinfo>=1.8.0",
+    "torchvision>=0.22.0",
+    "torch>=2.7.0",
+    "pytorch-triton-xpu>=3.3.0 ; sys_platform == 'win32' or sys_platform == 'linux'",
+    "tqdm>=4.67.1",
+    "scikit-learn>=1.8.0",
+]
+
+[tool.uv.sources]
+torch = [
+  { index = "pytorch-xpu", marker = "sys_platform == 'win32' or sys_platform == 'linux'" },
+]
+torchvision = [
+  { index = "pytorch-xpu", marker = "sys_platform == 'win32' or sys_platform == 'linux'" },
+]
+pytorch-triton-xpu = [
+  { index = "pytorch-xpu", marker = "sys_platform == 'win32' or sys_platform == 'linux'" },
+]
+
+[[tool.uv.index]]
+name = "pytorch-xpu"
+url = "https://download.pytorch.org/whl/xpu"
+explicit = true

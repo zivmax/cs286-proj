@@ -76,7 +76,7 @@ Cryo-electron microscopy (cryo-EM) has revolutionized structural biology by allo
 
 Traditional template-matching methods often struggle with the low signal-to-noise ratio (SNR) and the high variability of particle shapes and orientations. Recently, deep learning-based approaches, such as Topaz and Cryolo, have set new standards for performance. However, there is still room for improvement in handling complex backgrounds and varying particle sizes.
 
-In this project, we develop an *Enhanced U-Net* architecture tailored for Cryo-EM particle picking. We adapt the standard U-Net by integrating proven convolutional neural network (CNN) components to handle low-contrast micrographs:
+In this work, we develop an *Enhanced U-Net* architecture tailored for Cryo-EM particle picking. We adapt the standard U-Net by integrating proven convolutional neural network (CNN) components to handle low-contrast micrographs:
 - *Residual Blocks with Squeeze-and-Excitation (SE):* To improve gradient flow and adaptively recalibrate channel-wise feature responses.
 - *Attention Gates:* To suppress irrelevant regions in the skip connections and focus on target structures.
 - *Atrous Spatial Pyramid Pooling (ASPP):* To capture multi-scale contextual information without losing spatial resolution.
@@ -98,7 +98,7 @@ U-Net established encoder-decoder segmentation with skip connections for biomedi
 
 == Data Preprocessing
 
-We utilized a collection of datasets from EMPIAR, including entries 10028, 10078, 10153, 10185, 10216, 10576, 10723, 11068, 11075, and 11080. Our preprocessing follows the order: *downsample the micrograph → tile into patches → denoise and normalize each tile*, which preserves local detail within tiles while keeping computational cost low (downsample factor = 4).
+We utilized the CryoCRAB dataset @chen2025cryocrab, a large-scale curated dataset for cryo-EM foundation model pre-training. This dataset includes 746 proteins, comprising 152,385 sets of raw movie frames (116.8 TB in total). Specifically, we used a subset of datasets from EMPIAR, including entries 10028, 10078, 10153, 10185, 10216, 10576, 10723, 11068, 11075, and 11080. Our preprocessing follows the order: *downsample the micrograph → tile into patches → denoise and normalize each tile*, which preserves local detail within tiles while keeping computational cost low (downsample factor = 4).
 Tiling gives us a unified training resolution across manifests and keeps high-frequency particle structure inside each $256 times 256$ window, while the extra factor-4 downsampling is a pragmatic concession to runtime and GPU memory limits rather than a modeling preference.
 
 The preprocessing pipeline includes the following steps (applied in the order below):
@@ -169,6 +169,8 @@ We evaluated the models using Precision, Recall, F1-score, and the Area Under th
 == Setup and Metrics
 
 Models are trained on downsampled-and-tiled EMPIAR micrographs (factor 4, tile 256 with 64 overlap). Evaluation uses probability maps thresholded at 0.5 with non-max suppression; particles closer than the fallback minimum distance of 90 pixels are merged to avoid double counting. We report dataset-mean metrics for comparability across manifests.
+
+All experiments were conducted on a linux server container equipped with an AMD EPYC 9354 32-Core Processor (30 cores allocated), 300 GB of RAM, and two NVIDIA RTX 5090 GPUs.
 
 == Ablation Study
 
@@ -244,23 +246,23 @@ Here, width labels such as 0.5x and 0.75x denote the model-width multiplier appl
 #v(1em)
 #figure(
   table(
-    columns: 2,
+    columns: 5,
     stroke: none,
-    table.header([*EMPIAR ID*], [*F1-Score*]),
+    table.header([*EMPIAR ID*], [*Precision*], [*Recall*], [*F1-Score*], [*AUPRC*]),
     table.hline(),
-    [10028], [0.5996],
-    [10078], [0.5654],
-    [10153], [0.8029],
-    [10185], [0.5496],
-    [10216], [0.6298],
-    [10576], [0.5031],
-    [10723], [0.5397],
-    [11068], [0.6682],
-    [11075], [0.7072],
-    [11080], [0.7628],
+    [10028], [0.9268], [0.4671], [0.5996], [0.9658],
+    [10078], [0.9479], [0.4173], [0.5654], [0.9883],
+    [10153], [0.7958], [0.8779], [0.8029], [0.8292],
+    [10185], [0.9747], [0.3926], [0.5496], [0.9948],
+    [10216], [0.6843], [0.6920], [0.6298], [0.8002],
+    [10576], [0.4147], [0.7546], [0.5031], [0.6904],
+    [10723], [0.6137], [0.5409], [0.5397], [0.8971],
+    [11068], [0.7093], [0.6662], [0.6682], [0.9316],
+    [11075], [0.9048], [0.5986], [0.7072], [0.9644],
+    [11080], [0.8033], [0.7645], [0.7628], [0.9088],
   ),
-  caption: [Per-dataset F1-scores of the Enhanced U-Net (1.0x) on evaluation datasets.],
-) <enhanced-per-dataset-table>
+  caption: [Per-dataset Precision, Recall, F1, and AUPRC of the Enhanced U-Net (1.0x) on evaluation datasets.],
+) <enhanced-per-dataset-table> 
 
 As shown in @results-table, the *Enhanced U-Net (1.0x)* achieves the best overall performance with an F1-score of 0.6328 and AUPRC of 0.8971. Per-manifest F1-scores for the Enhanced U-Net (ds4 evaluation) are reported in @enhanced-per-dataset-table.
 
@@ -281,6 +283,11 @@ As shown in @results-table, the *Enhanced U-Net (1.0x)* achieves the best overal
 In this work, we developed an Enhanced U-Net for cryo-EM particle picking. By integrating residual learning, attention mechanisms, and multi-scale pooling, our model achieves robust performance across various datasets. The results highlight the importance of architectural choices in handling the low-SNR nature of cryo-EM images. Future work will focus on integrating transformer-based blocks to further capture long-range dependencies and exploring self-supervised pre-training strategies to leverage large amounts of unlabeled data.
 
 Furthermore, our feature space analysis confirms that the attention mechanisms successfully decouple particle signals from background noise, validating the architectural design for the high-noise Cryo-EM domain.
+
+= Acknowledgement
+
+We acknowledge the use of LLM tools, including ChatGPT, Google Gemini, and VSCode Copilot, for investigation, analysis, coding, and writing. We also used Google Banana Pro to generate the model architecture graph in the report and slides.
+
 
 = Self Reflective
 
